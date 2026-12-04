@@ -1,4 +1,3 @@
-
 from drafter import *
 from dataclasses import dataclass
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -7,6 +6,7 @@ import base64
 from Crypto.Hash import MD5
 from Crypto.Hash import SHA256
 from bakery import assert_equal
+import math
 
 # ==========================================
 # RSA CONSTANTS
@@ -57,26 +57,25 @@ Returns: Main pages to take in the input for all of the other pages"""
     return Page(state, [
         Header("Cryptography Website"),
 
-        Text("Enter one or more messages, with each message on a new line."),
-
         Header("Messages", 5),
+        Text("Enter one or more messages, with each message on a new line."), '\n',
         TextArea("message_input"),
 
+        Header("Choose an Algorithm", 5),
+        SelectBox(
+            "algorithm",
+            ["RSA", "Caesar", "MD-5", "AES", "SHA-256"], state.algorithm),
+
         Header("Encryption / Decryption Key", 5),
-        Text("Key formats:"), '\n',
-        Text("Caesar: Whole number (example: 5)"), '\n',
-        Text("RSA: Public exponent e (example: 17)"), '\n',
+        Text("Key formats:", style_font_weight="bold"), '\n',
+        Text("Caesar: Any whole number (example: 5 or -3)"), '\n',
         Text("RSA modulus n is automatically set to " + str(RSA_N)), '\n',
+        Text("RSA: A number that is invertible for the n (normally just use a prime number) (example: 17)"), '\n',
         Text("AES: 16 byte key, 16 normal ASCII characters (example: 1234567890ab3456)"), '\n',
         Text("MD-5: No key required"), '\n',
         Text("SHA-256: No key required"), '\n',
 
         TextBox("key"),
-
-        Header("Algorithm", 5),
-        SelectBox(
-            "algorithm",
-            ["RSA", "Caesar", "MD-5", "AES", "SHA-256"], state.algorithm),
 
         Header("Operation", 5),
         SelectBox(
@@ -165,6 +164,18 @@ Args:
 Returns:
     a page displaying whether it should encrypt or decrypt, the key, and the rotated string"""
     
+    # Key validation check for Caesar Cipher
+    for message in state.messages:
+        try:
+            int(message.key)
+        except ValueError:
+            return Page(state, [
+                Header("Caesar Error"),
+                Text("Invalid Caesar key."),
+                Text("Caesar cipher key must be a valid whole number (example: 5 or -3)."),
+                Button("Back to Main Page", index)
+            ])
+
     components = [
         Header("Caesar Cipher Results"),
         Text("Operation: " + state.encrypt),
@@ -175,7 +186,7 @@ Returns:
         if state.encrypt == "Encrypt":
             message.ciphertext = ceasar_encrypt_text(message.plaintext, int(message.key))
         else:
-            message.ciphertext = ceasar_decrypt_text(message.plaintext, int(message.key))
+            message.ciphertext = ceasar_decrypt_text(message.ciphertext, int(message.key))
 
         components.append(Text(message.ciphertext))
         components.append('\n')
@@ -229,7 +240,6 @@ Returns:
     n = RSA_N
     d = int(message.private_key)
     
-
     plaintext = ""
 
     for number in message.ciphertext.split(","):
@@ -259,12 +269,42 @@ Returns:
     ]
 
     for message in state.messages:
+        
+        # Verify RSA Key is a valid integer before processing
+        try:
+            key_int = int(message.key)
+        except ValueError:
+            return Page(state, [
+                Header("RSA Error"),
+                Text("Invalid RSA key."),
+                Text("RSA key must be a valid whole number."),
+                Button("Back to Main Page", index)
+            ])
 
         if state.encrypt == "Encrypt":
+            if math.gcd(key_int, RSA_PHI) != 1:
+                return Page(state, [
+                    Header("RSA Error"),
+                    Text("Invalid RSA public key."),
+                    Text(f"Public key {key_int} is not invertible modulo RSA_PHI ({RSA_PHI}). Please choose a coprime number."),
+                    Button("Back to Main Page", index)
+                ])
+
+            message.public_key = str(key_int)
+            message.private_key = calculate_private_key(key_int)
             rsa_encrypt_text(state, message)
 
         else:
-            rsa_decrypt_text(state, message)
+            message.private_key = str(key_int)
+            try:
+                rsa_decrypt_text(state, message)
+            except Exception:
+                return Page(state, [
+                    Header("RSA Error"),
+                    Text("Invalid ciphertext format or decryption failed."),
+                    Text("Ensure the ciphertext consists of valid comma-separated numbers."),
+                    Button("Back to Main Page", index)
+                ])
 
         components.append(Text("Plaintext: " + message.plaintext))
         components.append('\n')
@@ -321,7 +361,7 @@ Returns:
     updated Message dataclass"""
     key = message.key.encode("utf-8")
 
-    ciphertext = base64.b64decode(message.plaintext)
+    ciphertext = base64.b64decode(message.ciphertext)
 
     cipher = Cipher(algorithms.AES(key), modes.ECB())
 
@@ -352,22 +392,47 @@ Returns:
 
     for message in state.messages:
 
-        if len(message.key.encode("utf-8")) != 16:
+        # Strict ASCII check to prevent multi-byte character length discrepancies
+        try:
+            key_bytes = message.key.encode("ascii")
+        except UnicodeEncodeError:
+            return Page(state, [
+                Header("AES Error"),
+                Text("Invalid AES key format."),
+                Text("AES-128 key must contain only standard ASCII characters."),
+                Button("Back to Main Page", index)
+            ])
+
+        if len(key_bytes) != 16:
             return Page(state, [
                 Header("AES Error"),
                 Text("Invalid AES key size."),
                 Text("AES-128 requires exactly 16 bytes."),
-                Text("Your key contains " +
-                     str(len(message.key.encode("utf-8"))) + " bytes."),
+                Text("Your key contains " + str(len(key_bytes)) + " bytes."),
                 Button("Back to Main Page", index)
             ])
 
         if state.encrypt == "Encrypt":
-            aes_encrypt_text(message)
-
+            try:
+                aes_encrypt_text(message)
+            except Exception:
+                return Page(state, [
+                    Header("AES Error"),
+                    Text("Encryption failed."),
+                    Button("Back to Main Page", index)
+                ])
         else:
-            aes_decrypt_text(message)
+            try:
+                aes_decrypt_text(message)
+            except Exception:
+                return Page(state, [
+                    Header("AES Error"),
+                    Text("Invalid Base64 ciphertext or decryption failed."),
+                    Button("Back to Main Page", index)
+                ])
 
+        components.append(Text("Key: " + message.key))
+        components.append('\n')
         components.append(Text("Plaintext: " + message.plaintext))
         components.append('\n')
         components.append(Text("Ciphertext: " + message.ciphertext))
@@ -427,7 +492,6 @@ Returns:
     return Page(state, components)
 
 
-
 # =====================================================================================================================
 # =====================================================================================================================
 # =====================================================================================================================
@@ -483,7 +547,7 @@ Returns:
 # =====================================================================================================================
 # =====================================================================================================================
 
-# AREA
+# FORMAT MESSAGE AREA
 
 # =====================================================================================================================
 # =====================================================================================================================
@@ -502,28 +566,19 @@ Returns:
     for message_text in state.message_input.split("\n"):
 
         if message_text.strip() != "":
-
             message = Message(
-                plaintext="",
+                plaintext=message_text,
                 ciphertext="",
                 key=key,
                 public_key="",
                 private_key=""
             )
 
-            message.plaintext = message_text
-
-            
-            state.messages.append(message)
-
-        if state.algorithm == "RSA":
-            if state.encrypt == "Encrypt":
-                message.public_key = key
-                message.private_key = calculate_private_key(int(key))
-
-            elif state.encrypt == "Decrypt":
-                message.private_key = key
+            if state.encrypt == "Decrypt":
                 message.ciphertext = message_text
+                message.plaintext = ""
+
+            state.messages.append(message)
 
     return state
 
@@ -577,5 +632,3 @@ set_site_information('Nate Cheek',
 
 
 start_server(State([],"","",""))
-
-
